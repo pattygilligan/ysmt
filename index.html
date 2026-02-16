@@ -22,7 +22,6 @@
     display: block;
     width: 100vw; height: 100vh;
     position: fixed; top: 0; left: 0;
-    /* Cover safe-area insets on notched devices */
     width: 100dvw; height: 100dvh;
   }
   #hint {
@@ -90,8 +89,6 @@
       float cU = texture2D(u_curr, v_uv + vec2(0.0, px.y)).r;
       float cD = texture2D(u_curr, v_uv - vec2(0.0, px.y)).r;
 
-      /* Weight x-neighbors by 1/aspect^2 so the wave equation
-         produces circular wavefronts in screen space */
       float a2inv = 1.0 / (u_aspect * u_aspect);
       float val = (1.0 - a2inv) * cC
                 + 0.5 * a2inv * (cL + cR)
@@ -101,9 +98,7 @@
       float edgeFade = smoothstep(0.0, 0.08, v_uv.x) * smoothstep(0.0, 0.08, 1.0 - v_uv.x)
                      * smoothstep(0.0, 0.08, v_uv.y) * smoothstep(0.0, 0.08, 1.0 - v_uv.y);
       val *= u_damping * mix(0.8, 1.0, edgeFade);
-      /* Kill persistent low-level residue from UNSIGNED_BYTE quantization.
-         Without this, the wave sim accumulates tiny positive values that
-         never fully decay, creating visible grey rectangular artifacts. */
+      /* Kill persistent low-level residue from UNSIGNED_BYTE quantization */
       val *= smoothstep(0.003, 0.012, val);
       gl_FragColor = vec4(val, val, val, 1.0);
     }`;
@@ -126,7 +121,6 @@
       gl_FragColor = vec4(v, v, v, 1.0);
     }`;
 
-  /* Aspect-corrected distance helper (used everywhere in composite) */
   /* Final composite — black bg, dot grid, bright white ripple lines */
   const compositeFrag = `
     precision highp float;
@@ -137,7 +131,7 @@
     uniform float u_aspect;
 
     #define MAX_LEAKS 16
-    uniform vec3 u_leaks[MAX_LEAKS];
+    uniform vec4 u_leaks[MAX_LEAKS];
     uniform int  u_leakCount;
 
     #define DOT_SPACING 44.0
@@ -147,14 +141,14 @@
       return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453123);
     }
 
-    /* aspect-corrected distance: gives true screen-space distance */
+    /* aspect-corrected distance */
     float adist(vec2 a, vec2 b){
       vec2 d = a - b;
       d.x *= u_aspect;
       return length(d);
     }
 
-    /* dot grid in pixel space (already round) */
+    /* dot grid in pixel space */
     float dotGrid(vec2 uv, vec2 res, out vec2 nearestDotUV){
       vec2 pixPos = uv * res;
       vec2 cell = floor(pixPos / DOT_SPACING);
@@ -178,27 +172,21 @@
       float grad = sqrt(dX*dX + dY*dY);
       float laplacian = abs((cL+cR+cU+cD) - 4.0*cC);
       float e = abs(cC) * 3.0 + grad * 14.0 + laplacian * 20.0;
-      e *= smoothstep(0.03, 0.12, grad + laplacian); /* kill FBO noise floor */
+      e *= smoothstep(0.03, 0.12, grad + laplacian);
       return e;
     }
 
     /* ambient breathing — visible slow-moving light bands across the dot grid */
     float ambient(vec2 dotUV, float t){
-      /* Use screen-space-ish UV scaled so pattern is consistent */
       float sx = dotUV.x * u_aspect;
       float sy = dotUV.y;
-
-      /* Several diagonal / radial waves at different speeds and angles */
       float w1 = sin(sx * 3.0 + sy * 2.0 + t * 1.4);
       float w2 = sin(sx * -2.0 + sy * 3.5 + t * 1.0 + 1.5);
       float w3 = sin((sx + sy) * 2.5 - t * 1.2 + 3.0);
       float w4 = sin(sx * 1.5 - sy * 4.0 + t * 0.8 + 0.7);
-
-      /* Combine and shape — produces rolling bands of 0..1 */
       float wave = (w1 + w2 + w3 + w4) * 0.25;
-      /* Push through a soft curve so peaks are bright and valleys are dark */
-      wave = wave * 0.5 + 0.5; /* 0..1 */
-      wave = smoothstep(0.25, 0.75, wave); /* sharpen the transition */
+      wave = wave * 0.5 + 0.5;
+      wave = smoothstep(0.25, 0.75, wave);
       return wave;
     }
 
@@ -212,14 +200,13 @@
       vec2 diff = uv - center;
       diff.x *= u_aspect;
       float angle = atan(diff.y, diff.x);
-      /* layered sine waves at different angular frequencies, seeded per-tap */
       float wobble = sin(angle * 3.0 + seed * 17.3) * 0.07
                    + sin(angle * 5.0 - seed * 11.7 + age * 1.2) * 0.05
                    + sin(angle * 8.0 + seed * 7.1 - age * 0.7) * 0.03;
       return baseR * (1.0 + wobble);
     }
 
-    /* spectral palette — green suppressed for indigo/blue/yellow/orange/red */
+    /* spectral palette */
     vec3 spectral(float t){
       vec3 c = vec3(
         0.5 + 0.5 * cos(6.2832 * (t + 0.00)),
@@ -236,19 +223,18 @@
         if(i >= u_leakCount) break;
         vec2 lp = u_leaks[i].xy;
         float born = u_leaks[i].z;
+        float intensity = u_leaks[i].w;
         float age = t - born;
         if(age < 0.0 || age > 4.0) continue;
         float d = adist(dotUV, lp);
         float baseR = easedRadius(age, 0.35);
         float radius = organicRadius(baseR, dotUV, lp, born, age);
-        /* bright ring that expands outward */
         float ringDist = abs(d - radius);
         float ringWidth = 0.03 + age * 0.015;
         float ring = smoothstep(ringWidth, 0.0, ringDist);
-        /* central bloom that fades quickly */
         float bloom = exp(-d * d * 16.0) * max(0.0, 1.0 - age * 1.8);
         float fade = 1.0 - smoothstep(0.8, 2.5, age);
-        shift += (ring * 0.8 + bloom * 0.6) * fade;
+        shift += (ring * 0.8 + bloom * 0.6) * fade * intensity;
       }
       return clamp(shift, 0.0, 1.0);
     }
@@ -269,13 +255,9 @@
 
       float edge = abs(laplacian) * 28.0 + grad * 18.0;
       edge = pow(clamp(edge, 0.0, 1.0), 0.6);
-      edge *= smoothstep(0.08, 0.25, edge); /* kill low-level noise */
+      edge *= smoothstep(0.08, 0.25, edge);
 
       /* ── dot grid with physical displacement ── */
-      /* Analytically compute displacement from tracked tap points
-         rather than reading the simulation texture (which clips negatives).
-         Each dot gets pushed outward by a gaussian pulse riding the
-         expanding wavefront, then springs back as it passes. */
       vec2 pixPos = v_uv * u_res;
       vec2 cell = floor(pixPos / DOT_SPACING);
       vec2 dotCenter = (cell + 0.5) * DOT_SPACING;
@@ -286,35 +268,29 @@
         if(i >= u_leakCount) break;
         vec2 lp = u_leaks[i].xy;
         float born = u_leaks[i].z;
+        float intensity = u_leaks[i].w;
         float age = u_time - born;
         if(age < 0.0 || age > 4.0) continue;
 
-        /* pixel-space direction from tap to this dot */
         vec2 leakPx = lp * u_res;
         vec2 toDot = dotCenter - leakPx;
         float pxDist = length(toDot);
         if(pxDist < 1.0) continue;
         vec2 dir = toDot / pxDist;
 
-        /* aspect-corrected distance for wave timing (matches ring positions) */
         float d = adist(nearestDot, lp);
         float baseR = easedRadius(age, 0.45);
         float waveR = organicRadius(baseR, nearestDot, lp, born, age);
 
-        /* gaussian pulse that rides the expanding wavefront */
         float waveDist = d - waveR;
         float pulse = exp(-waveDist * waveDist * 350.0);
-
-        /* initial outward push near the tap point — fades fast */
         float push = exp(-d * d * 20.0) * max(0.0, 1.0 - age * 1.5);
-
-        /* damped oscillation behind the wavefront — dots wobble back */
         float behind = max(0.0, waveR - d);
         float wobble = sin(behind * 50.0 - age * 10.0)
                      * exp(-behind * 8.0) * 0.3;
 
         float fade = 1.0 - smoothstep(2.0, 4.0, age);
-        float strength = (pulse + push * 0.5 + wobble) * fade;
+        float strength = (pulse + push * 0.5 + wobble) * fade * intensity;
 
         dispPx += dir * strength * 15.0;
       }
@@ -329,7 +305,7 @@
       float energy = rippleEnergy(nearestDot);
       energy = clamp(energy, 0.0, 1.0);
 
-      /* light leak energy at this dot (aspect-corrected distances) */
+      /* light leak energy at this dot */
       float leakEnergy = 0.0;
       float dotRingAccum = 0.0;
       float dotPrismOverlap = 0.0;
@@ -337,6 +313,7 @@
         if(i >= u_leakCount) break;
         vec2 lp = u_leaks[i].xy;
         float born = u_leaks[i].z;
+        float intensity = u_leaks[i].w;
         float age = u_time - born;
         if(age < 0.0 || age > 3.5) continue;
 
@@ -348,21 +325,17 @@
         float bloom = exp(-d * d * 80.0) * max(0.0, 1.0 - age * 2.0);
         float fade = 1.0 - smoothstep(0.8, 2.5, age);
 
-        float thisEnergy = (ring * 0.8 + bloom * 0.5) * fade;
+        float thisEnergy = (ring * 0.8 + bloom * 0.5) * fade * intensity;
         dotPrismOverlap += dotRingAccum * thisEnergy;
         dotRingAccum += thisEnergy;
         leakEnergy += thisEnergy;
       }
       leakEnergy = clamp(leakEnergy, 0.0, 1.0);
-      float dotPrism = clamp(dotPrismOverlap * 3.0, 0.0, 1.0);
 
       /* ── ambient breathing + reactive pulse ── */
       float amb = ambient(nearestDot, u_time);
       float react = reactiveShift(nearestDot, u_time);
 
-      /* Ambient directly controls dot opacity: dots breathe from very dim to moderately bright.
-         Range: ~0.08 (valley) to ~0.45 (peak) — clearly visible rolling light bands.
-         Reactive taps boost dots to near-white in an expanding ring. */
       float ambientLevel = mix(0.08, 0.45, amb);
       float dotLit = mix(ambientLevel, 1.0, react)
                    + energy * 0.85
@@ -383,19 +356,16 @@
 
       /* specular — threshold to kill FBO noise */
       float spec = pow(grad * 12.0, 4.0);
-      spec *= smoothstep(0.04, 0.15, grad); /* suppress noise-level gradients */
+      spec *= smoothstep(0.04, 0.15, grad);
       col += vec3(1.0, 0.98, 0.95) * clamp(spec, 0.0, 1.0) * 0.2;
 
-      /* ── light leak rings with chromatic dispersion ── */
-      /* Like a prism: R, G, B travel at slightly different radii.
-         Single rings show subtle fringing; at overlaps the color
-         separation amplifies into a soft prismatic glow where each
-         color emanates outward at its own rate. */
+      /* ── light leak rings with chromatic dispersion at overlaps ── */
       float ringAccum = 0.0;
       for(int i = 0; i < MAX_LEAKS; i++){
         if(i >= u_leakCount) break;
         vec2 lp = u_leaks[i].xy;
         float born = u_leaks[i].z;
+        float intensity = u_leaks[i].w;
         float age = u_time - born;
         if(age < 0.0 || age > 3.5) continue;
 
@@ -413,9 +383,7 @@
         float overlap = ringAccum * softZone;
         ringAccum += softZone;
 
-        /* soft prismatic bloom only at overlaps — each color channel
-           centered at a different radius so colors emanate outward
-           like light through a prism */
+        /* prismatic bloom only at overlaps */
         float bw = 0.018 + age * 0.006;
         float drR = d - baseR * 1.04;
         float drG = d - baseR;
@@ -424,8 +392,8 @@
         float bloomG = exp(-drG * drG / (bw * bw * 1.6));
         float bloomB = exp(-drB * drB / (bw * bw * 1.0));
 
-        col += ring * vec3(1.0) * fade * 1.8;
-        col += vec3(bloomR, bloomG, bloomB) * fade * overlap * 1.8;
+        col += ring * vec3(1.0) * fade * 1.8 * intensity;
+        col += vec3(bloomR, bloomG, bloomB) * fade * overlap * 1.8 * intensity;
       }
 
       col = clamp(col, 0.0, 1.0);
@@ -493,28 +461,63 @@
   let pendingDrops = [];
   let hintHidden = false;
 
-  function addInteraction(px, py) {
-    /* Both drops and leaks use GL UV space: x = 0→1 left→right, y = 0→1 bottom→top */
+  /* Track active touches for tap-duration → intensity mapping */
+  const activeTouches = {};
+
+  function addInteraction(px, py, dropStrength, intensity) {
     const x = px / W;
     const y = 1.0 - py / H;
-    pendingDrops.push({ x, y, strength: 0.6 });
+    pendingDrops.push({ x, y, strength: dropStrength });
 
     const now = performance.now() / 1000;
-    /* FIXED: use same y (GL space) for leaks so they match the tap position */
-    leaks.push({ x, y, t: now });
+    const leak = { x, y, t: now, intensity: intensity };
+    leaks.push(leak);
     if (leaks.length > MAX_LEAKS) leaks.shift();
 
     if (!hintHidden) { hint.style.opacity = '0'; hintHidden = true; }
+    return leak;
   }
 
   canvas.addEventListener('pointerdown', e => {
     e.preventDefault();
-    addInteraction(e.clientX, e.clientY);
+    /* Create leak with default intensity; inject a moderate initial drop */
+    const leak = addInteraction(e.clientX, e.clientY, 0.35, 1.0);
+    activeTouches[e.pointerId] = {
+      startTime: performance.now(),
+      leak: leak
+    };
   });
+
+  canvas.addEventListener('pointerup', e => {
+    const touch = activeTouches[e.pointerId];
+    if (touch) {
+      const duration = (performance.now() - touch.startTime) / 1000;
+      /* Quick tap (< ~250ms) → intensity up to 2.4
+         Medium tap (~400ms) → ~1.2
+         Long press (> 700ms) → ~0.5 */
+      const intensity = 0.4 + 2.0 * Math.exp(-duration * 3.0);
+      touch.leak.intensity = intensity;
+
+      /* Inject a boost drop for quick taps */
+      const boostStrength = Math.max(0, (intensity - 1.0)) * 0.5;
+      if (boostStrength > 0.02) {
+        const x = e.clientX / W;
+        const y = 1.0 - e.clientY / H;
+        pendingDrops.push({ x, y, strength: boostStrength });
+      }
+      delete activeTouches[e.pointerId];
+    }
+  });
+
+  canvas.addEventListener('pointercancel', e => {
+    delete activeTouches[e.pointerId];
+  });
+
   canvas.addEventListener('pointermove', e => {
     if (e.pressure > 0) {
       e.preventDefault();
-      addInteraction(e.clientX, e.clientY);
+      /* Continuous drag: gentler drops, lower intensity */
+      addInteraction(e.clientX, e.clientY, 0.12, 0.45);
     }
   });
 
@@ -588,25 +591,26 @@
     gl.uniform1f(loc(compositeProg, 'u_time'), t);
     gl.uniform1f(loc(compositeProg, 'u_aspect'), aspect);
 
-    /* upload light leaks */
-    const leakData = new Float32Array(MAX_LEAKS * 3);
+    /* upload light leaks (now vec4: x, y, born, intensity) */
+    const leakData = new Float32Array(MAX_LEAKS * 4);
     let count = 0;
     for (let i = 0; i < leaks.length; i++) {
       const l = leaks[i];
       const age = t - (l.t - startTime);
       if (age < 4.0) {
-        leakData[count * 3]     = l.x;
-        leakData[count * 3 + 1] = l.y;
-        leakData[count * 3 + 2] = l.t - startTime;
+        leakData[count * 4]     = l.x;
+        leakData[count * 4 + 1] = l.y;
+        leakData[count * 4 + 2] = l.t - startTime;
+        leakData[count * 4 + 3] = l.intensity;
         count++;
         if (count >= MAX_LEAKS) break;
       }
     }
     gl.uniform1i(loc(compositeProg, 'u_leakCount'), count);
     for (let i = 0; i < MAX_LEAKS; i++) {
-      gl.uniform3f(
+      gl.uniform4f(
         loc(compositeProg, `u_leaks[${i}]`),
-        leakData[i*3], leakData[i*3+1], leakData[i*3+2]
+        leakData[i*4], leakData[i*4+1], leakData[i*4+2], leakData[i*4+3]
       );
     }
 
